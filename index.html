@@ -3,6 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-src blob:; object-src blob:; base-uri 'none'; form-action 'none'"
+    />
     <title>SharePoint Kunstkammer Auditor</title>
     <link rel="stylesheet" href="./assets/shared.css" />
     <link rel="stylesheet" href="kunstkammer.css" />
@@ -12,7 +16,7 @@
       <a class="breadcrumb" href="https://github.com/icarus-latifu/sharepoint-kunstkammer" target="_blank" rel="noopener noreferrer">GitHub repository &nearr;</a>
 
       <header class="site-header">
-        <p class="eyebrow">Project 6 &middot; Local-first document triage &middot; Zero-upload audit</p>
+        <p class="eyebrow">Local-first document triage &middot; Zero-upload audit</p>
         <h1>SharePoint Kunstkammer Auditor</h1>
         <p class="thesis">
           Drop any exported SharePoint or Shared Drive folder into this cabinet to explore every file visually in Stable or Chaotic mode, spotlight duplicate filenames and stale documents older than 365 days, and download a Markdown Triage Brief without uploading a single byte.
@@ -110,7 +114,7 @@
       </section>
 
       <footer class="site-footer">
-        <span>Clean-room Wunderkammer auditor &middot; Zero third-party scripts</span>
+        <span>Wunderkammer auditor &middot; Zero third-party scripts</span>
         <span>All file reads run via local browser File API</span>
       </footer>
     </main>

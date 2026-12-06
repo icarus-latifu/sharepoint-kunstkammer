@@ -1,6 +1,6 @@
 # SharePoint Kunstkammer Auditor
 
-Clean-room, 100% browser-local visual auditor for messy SharePoint and Shared Drive folders. Zero bytes leave the user's machine and zero npm dependencies are required.
+100% browser-local visual auditor for messy SharePoint and Shared Drive folders. Zero bytes leave the user's machine and zero npm dependencies are required.
 
 ## What it does
 

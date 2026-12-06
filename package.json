@@ -1,13 +1,16 @@
 {
   "name": "sharepoint-kunstkammer",
   "version": "1.0.0",
+  "private": true,
   "type": "module",
   "description": "Zero-upload client-side browser cabinet auditor for messy SharePoint and Shared Drive exports.",
+  "license": "MIT",
+  "repository": "https://github.com/icarus-latifu/sharepoint-kunstkammer",
   "engines": {
     "node": ">=22.0.0"
   },
   "scripts": {
     "test": "node --test test/audit-engine.test.mjs",
-    "serve": "npx --yes http-server . -p 4173 -c-1"
+    "serve": "node scripts/serve.mjs"
   }
 }

@@ -635,22 +635,6 @@ function init() {
   bindEvents();
   loadRecords(buildSampleExport(), "Sample-SharePoint-Export");
 
-  window.__kunstkammer = {
-    getState: () => ({
-      folderName: state.folderName,
-      viewMode: state.viewMode,
-      auditSpotlight: state.auditSpotlight,
-      filter: state.filter,
-      totalFiles: state.audit?.totalFiles || 0,
-      duplicateGroupCount: state.audit?.duplicateGroupCount || 0,
-      duplicateFileCount: state.audit?.duplicateFileCount || 0,
-      staleCount: state.audit?.staleFiles.length || 0,
-      emptyCount: state.audit?.emptyFiles.length || 0,
-      oversizedCount: state.audit?.oversizedFiles.length || 0,
-      healthScore: state.audit?.healthScore || 0,
-      lastBriefMarkdown: state.lastBriefMarkdown
-    })
-  };
 }
 
 init();
