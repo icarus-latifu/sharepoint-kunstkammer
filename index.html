@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SharePoint Kunstkammer Auditor</title>
+    <link rel="stylesheet" href="./assets/shared.css" />
+    <link rel="stylesheet" href="kunstkammer.css" />
+  </head>
+  <body>
+    <main class="page">
+      <a class="breadcrumb" href="https://github.com/icarus-latifu/sharepoint-kunstkammer" target="_blank" rel="noopener noreferrer">GitHub repository &nearr;</a>
+
+      <header class="site-header">
+        <p class="eyebrow">Project 6 &middot; Local-first document triage &middot; Zero-upload audit</p>
+        <h1>SharePoint Kunstkammer Auditor</h1>
+        <p class="thesis">
+          Drop any exported SharePoint or Shared Drive folder into this cabinet to explore every file visually in Stable or Chaotic mode, spotlight duplicate filenames and stale documents older than 365 days, and download a Markdown Triage Brief without uploading a single byte.
+        </p>
+        <div class="meta-strip">
+          <span class="privacy-badge">0 bytes uploaded &middot; 100% browser-local</span>
+          <span id="dataset-meta">Loading sample SharePoint export...</span>
+        </div>
+      </header>
+
+      <section class="kk-toolbar" aria-label="Cabinet actions">
+        <div class="kk-group">
+          <label class="kk-btn primary" for="folder-input">Open SharePoint folder</label>
+          <input
+            type="file"
+            id="folder-input"
+            class="hidden-input"
+            webkitdirectory
+            directory
+            multiple
+          />
+          <button type="button" id="sample-btn" class="kk-btn">Sample export</button>
+          <button type="button" id="export-brief-btn" class="kk-btn">Export Triage Brief (.md)</button>
+        </div>
+
+        <div class="kk-group">
+          <button type="button" id="mode-stable-btn" class="kk-btn is-active" data-mode="stable">Stable cabinet</button>
+          <button type="button" id="mode-chaotic-btn" class="kk-btn" data-mode="chaotic">Chaotic board</button>
+          <button type="button" id="audit-toggle-btn" class="kk-btn" aria-pressed="false">Audit spotlight: Off</button>
+        </div>
+      </section>
+
+      <section class="audit-kpi-grid" aria-label="Audit summary">
+        <button type="button" class="audit-kpi is-active" data-filter="all">
+          <div class="audit-kpi-label">Cleanliness</div>
+          <div class="audit-kpi-value" id="kpi-health">-</div>
+          <div class="audit-kpi-sub" id="kpi-total-sub">0 files scanned</div>
+        </button>
+        <button type="button" class="audit-kpi" data-filter="duplicate">
+          <div class="audit-kpi-label">Duplicates</div>
+          <div class="audit-kpi-value" id="kpi-duplicates">-</div>
+          <div class="audit-kpi-sub" id="kpi-dup-sub">0 groups</div>
+        </button>
+        <button type="button" class="audit-kpi" data-filter="stale">
+          <div class="audit-kpi-label">Stale (365+d)</div>
+          <div class="audit-kpi-value" id="kpi-stale">-</div>
+          <div class="audit-kpi-sub">Untouched over 1 year</div>
+        </button>
+        <button type="button" class="audit-kpi" data-filter="empty">
+          <div class="audit-kpi-label">Empty (0 B)</div>
+          <div class="audit-kpi-value" id="kpi-empty">-</div>
+          <div class="audit-kpi-sub">Broken placeholders</div>
+        </button>
+        <button type="button" class="audit-kpi" data-filter="oversized">
+          <div class="audit-kpi-label">Oversized</div>
+          <div class="audit-kpi-value" id="kpi-oversized">-</div>
+          <div class="audit-kpi-sub">&gt;= 10 MB assets</div>
+        </button>
+      </section>
+
+      <section class="filter-strip" aria-label="Filter cabinet specimens">
+        <div class="filters" id="flag-filters" role="group" aria-label="Filter by audit flag">
+          <button type="button" class="filter-btn is-active" data-filter="all">All files</button>
+          <button type="button" class="filter-btn" data-filter="flagged">Flagged only</button>
+          <button type="button" class="filter-btn" data-filter="duplicate">Duplicates</button>
+          <button type="button" class="filter-btn" data-filter="stale">Stale 365+d</button>
+          <button type="button" class="filter-btn" data-filter="empty">Empty</button>
+          <button type="button" class="filter-btn" data-filter="oversized">Oversized</button>
+        </div>
+        <input
+          type="search"
+          id="search-input"
+          class="search-box"
+          placeholder="Search filename or folder..."
+          aria-label="Search files by filename or folder"
+        />
+      </section>
+
+      <section class="cabinet-layout" aria-label="Cabinet and audit drawer">
+        <div class="cabinet-stage" id="cabinet-stage">
+          <div class="cabinet-banner">
+            <span id="cabinet-status">Drop a local folder anywhere in this cabinet or inspect the sample export below.</span>
+            <span id="visible-count">Showing 0 files</span>
+          </div>
+          <div id="cabinet-content"></div>
+        </div>
+
+        <aside class="side-drawer" aria-label="Audit and specimen inspector">
+          <div class="drawer-tabs" role="tablist">
+            <button type="button" class="drawer-tab is-active" id="tab-audit" role="tab" aria-selected="true">Audit brief</button>
+            <button type="button" class="drawer-tab" id="tab-preview" role="tab" aria-selected="false">Specimen preview</button>
+          </div>
+          <div class="drawer-panel-body" id="drawer-body"></div>
+        </aside>
+      </section>
+
+      <footer class="site-footer">
+        <span>Clean-room Wunderkammer auditor &middot; Zero third-party scripts</span>
+        <span>All file reads run via local browser File API</span>
+      </footer>
+    </main>
+
+    <script type="module" src="kunstkammer.js"></script>
+  </body>
+</html>
