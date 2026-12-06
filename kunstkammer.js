@@ -1,21 +1,47 @@
 import {
+  DEFAULT_HASH_MAX_BYTES,
   MS_PER_DAY,
   auditFiles,
+  extensionOf,
+  findHashCandidates,
   formatBytes,
+  formatLocalDate,
   generateMarkdownBrief
 } from "./audit-engine.js";
+
+const RENDER_BATCH = 300;
+const SEARCH_DEBOUNCE_MS = 150;
+const DRAWER_LIST_CAP = 5;
+const DRAWER_PATHS_PER_GROUP = 10;
+const TEXT_PREVIEW_EXTS = new Set(["md", "txt", "csv", "json", "log"]);
+const IMAGE_PREVIEW_RE = /\.(png|jpe?g|webp|gif|svg|bmp)$/i;
+
+const FLAG_LABELS = {
+  duplicate: "identical",
+  stale: "stale",
+  empty: "empty",
+  oversized: "oversized",
+  "path-issue": "path issue"
+};
 
 const state = {
   folderName: "Sample-SharePoint-Export",
   rawRecords: [],
   audit: null,
+  recordById: new Map(),
   viewMode: "stable",
   auditSpotlight: false,
   filter: "all",
   query: "",
   selectedId: null,
   activeTab: "audit",
+  renderLimit: RENDER_BATCH,
+  loadToken: 0,
+  hashing: null,
+  baseStatus: "",
   objectUrls: [],
+  pdfUrls: new Map(),
+  previewCache: new Map(),
   lastBriefMarkdown: ""
 };
 
@@ -41,6 +67,12 @@ function revokeObjectUrls() {
     URL.revokeObjectURL(url);
   }
   state.objectUrls = [];
+  state.pdfUrls.clear();
+  state.previewCache.clear();
+}
+
+function setStatus(text) {
+  document.getElementById("cabinet-status").textContent = text;
 }
 
 function buildSampleExport() {
@@ -172,35 +204,73 @@ function buildSampleExport() {
       size: 4_850,
       lastModified: daysAgo(21),
       previewText: "# Client Onboarding Checklist\n\n- Confirm written budget band\n- Lock delivery milestones\n- Assign single SharePoint workspace"
+    },
+    {
+      name: "Budget.xlsx",
+      path: "Ops/Finance/Budget.xlsx",
+      size: 248_320,
+      lastModified: daysAgo(33),
+      hash: "sample-budget-sha256",
+      previewText: "FY27 operating budget workbook."
+    },
+    {
+      name: "Budget (1).xlsx",
+      path: "Sales/Downloads/Budget (1).xlsx",
+      size: 248_320,
+      lastModified: daysAgo(31),
+      hash: "sample-budget-sha256",
+      previewText: "Byte-identical browser re-download of the FY27 budget."
+    },
+    {
+      name: "Thumbs.db",
+      path: "Marketing/Assets/Thumbs.db",
+      size: 36_864,
+      lastModified: daysAgo(700),
+      previewText: "Windows thumbnail cache. Ignored by the audit."
+    },
+    {
+      name: "~$Quarterly-Forecast-2026.xlsx",
+      path: "Ops/Reporting/~$Quarterly-Forecast-2026.xlsx",
+      size: 165,
+      lastModified: daysAgo(12),
+      previewText: "Office lock file left behind by an open workbook. Ignored by the audit."
     }
   ];
 }
 
+function matchesFilter(rec, filter) {
+  if (filter === "all") return true;
+  if (filter === "flagged") return rec.isFlagged;
+  if (filter === "same-name") return rec.sameName;
+  return rec.flags.includes(filter);
+}
+
 function getFilteredRecords() {
   if (!state.audit) return [];
-  const q = state.query.trim().toLowerCase();
+  const q = state.query.trim().normalize("NFC").toLowerCase();
   return state.audit.records.filter((rec) => {
-    if (state.filter === "flagged" && !rec.isFlagged) return false;
-    if (state.filter === "duplicate" && !rec.flags.includes("duplicate")) return false;
-    if (state.filter === "stale" && !rec.flags.includes("stale")) return false;
-    if (state.filter === "empty" && !rec.flags.includes("empty")) return false;
-    if (state.filter === "oversized" && !rec.flags.includes("oversized")) return false;
+    if (!matchesFilter(rec, state.filter)) return false;
     if (q) {
-      const hay = `${rec.name} ${rec.path} ${rec.kind} ${rec.flags.join(" ")}`.toLowerCase();
+      const hay = `${rec.name} ${rec.path} ${rec.kind} ${rec.flags.join(" ")}`.normalize("NFC").toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
 }
 
+function setPressed(selector, isOn) {
+  document.querySelectorAll(selector).forEach((el) => {
+    const on = isOn(el);
+    el.classList.toggle("is-active", on);
+    el.setAttribute("aria-pressed", String(on));
+  });
+}
+
 function setActiveFilter(filter) {
   state.filter = filter;
-  document.querySelectorAll("#flag-filters .filter-btn").forEach((btn) => {
-    btn.classList.toggle("is-active", btn.dataset.filter === filter);
-  });
-  document.querySelectorAll(".audit-kpi").forEach((card) => {
-    card.classList.toggle("is-active", card.dataset.filter === filter);
-  });
+  state.renderLimit = RENDER_BATCH;
+  setPressed("#flag-filters .filter-btn", (btn) => btn.dataset.filter === filter);
+  setPressed(".audit-kpi", (card) => card.dataset.filter === filter);
   renderCabinet();
 }
 
@@ -210,19 +280,49 @@ function renderKpis() {
   document.getElementById("kpi-health").textContent = `${a.healthScore} / 100`;
   document.getElementById("kpi-total-sub").textContent = `${a.totalFiles} files (${formatBytes(a.totalBytes)})`;
   document.getElementById("kpi-duplicates").textContent = String(a.duplicateFileCount);
-  document.getElementById("kpi-dup-sub").textContent = `${a.duplicateGroupCount} groups (${a.redundantCopies} extra)`;
+  document.getElementById("kpi-dup-sub").textContent =
+    `${a.duplicateGroupCount} groups (${a.redundantCopies} extra) · ${a.sameNameGroupCount} same-name`;
   document.getElementById("kpi-stale").textContent = String(a.staleFiles.length);
   document.getElementById("kpi-empty").textContent = String(a.emptyFiles.length);
   document.getElementById("kpi-oversized").textContent = String(a.oversizedFiles.length);
+  const ignored = a.systemFiles.length ? ` &middot; <strong>${a.systemFiles.length}</strong> system/lock ignored` : "";
   document.getElementById("dataset-meta").innerHTML =
-    `Folder: <strong>${escapeHtml(state.folderName)}</strong> &middot; <strong>${a.totalFiles}</strong> files &middot; <strong>${a.flaggedCount}</strong> flagged`;
+    `Folder: <strong>${escapeHtml(state.folderName)}</strong> &middot; <strong>${a.totalFiles}</strong> files &middot; <strong>${a.flaggedCount}</strong> flagged${ignored}`;
+
+  const banner = document.getElementById("mtime-banner");
+  if (a.mtimeCluster.suspicious) {
+    banner.textContent =
+      `${a.mtimeCluster.clusteredCount} of ${a.mtimeCluster.datedCount} dated files were modified within the same 10 minutes. ` +
+      "These dates look like download times, so stale detection is unreliable for this export.";
+    banner.hidden = false;
+  } else {
+    banner.hidden = true;
+    banner.textContent = "";
+  }
+}
+
+function ageLabel(rec) {
+  if (rec.dateUnknown) return "date unknown";
+  if (rec.futureDate) return "future date";
+  return `${rec.ageDays}d old`;
+}
+
+function chipsHtml(rec) {
+  const chips = rec.flags.map((fl) => `<span class="flag-chip ${fl}">${escapeHtml(FLAG_LABELS[fl] || fl)}</span>`);
+  if (rec.sameName) chips.push(`<span class="flag-chip same-name">same name</span>`);
+  if (rec.isSystem) chips.push(`<span class="flag-chip info">system file</span>`);
+  if (rec.dateUnknown) chips.push(`<span class="flag-chip info">no date</span>`);
+  if (rec.futureDate) chips.push(`<span class="flag-chip info">future date</span>`);
+  return chips.length ? `<div class="flag-row">${chips.join("")}</div>` : "";
 }
 
 function buildSpecimenCard(rec, index, chaotic) {
   const btn = document.createElement("button");
   btn.type = "button";
-  btn.className = `specimen-card${rec.isFlagged ? " is-flagged" : ""}${state.selectedId === rec.id ? " is-selected" : ""}`;
+  const selected = state.selectedId === rec.id;
+  btn.className = `specimen-card${rec.isFlagged ? " is-flagged" : ""}${selected ? " is-selected" : ""}`;
   btn.dataset.fileId = rec.id;
+  btn.setAttribute("aria-pressed", String(selected));
 
   if (chaotic) {
     const tilt = hashTilt(`${rec.path}-${index}`).toFixed(2);
@@ -231,26 +331,18 @@ function buildSpecimenCard(rec, index, chaotic) {
 
   let thumbHtml = "";
   if (rec.kind === "image" && rec.previewUrl) {
-    thumbHtml = `<div class="specimen-thumb kind-image"><img src="${escapeHtml(rec.previewUrl)}" alt="${escapeHtml(rec.name)}" loading="lazy" /></div>`;
+    thumbHtml = `<div class="specimen-thumb kind-image"><img src="${escapeHtml(rec.previewUrl)}" alt="" loading="lazy" /></div>`;
   } else {
-    const ext = rec.name.includes(".") ? rec.name.split(".").pop().toUpperCase().slice(0, 5) : "FILE";
+    const ext = extensionOf(rec.name).toUpperCase().slice(0, 5) || "FILE";
     thumbHtml = `<div class="specimen-thumb kind-${escapeHtml(rec.kind)}">${escapeHtml(ext)}</div>`;
   }
-
-  const flagsHtml = rec.flags.length
-    ? `<div class="flag-row">${rec.flags.map((fl) => `<span class="flag-chip ${fl}">${fl}</span>`).join("")}</div>`
-    : "";
 
   btn.innerHTML = `
     ${thumbHtml}
     <div class="specimen-name">${escapeHtml(rec.name)}</div>
-    <div class="specimen-meta">${formatBytes(rec.size)} &middot; ${rec.ageDays}d old</div>
-    ${flagsHtml}
+    <div class="specimen-meta">${formatBytes(rec.size)} &middot; ${ageLabel(rec)}</div>
+    ${chipsHtml(rec)}
   `;
-
-  btn.addEventListener("click", () => {
-    selectSpecimen(rec);
-  });
 
   return btn;
 }
@@ -259,9 +351,13 @@ function renderCabinet() {
   const stage = document.getElementById("cabinet-stage");
   const container = document.getElementById("cabinet-content");
   const visible = getFilteredRecords();
+  const limit = Math.min(visible.length, state.renderLimit);
 
   stage.classList.toggle("audit-spotlight", state.auditSpotlight);
-  document.getElementById("visible-count").textContent = `Showing ${visible.length} of ${state.audit.totalFiles} files`;
+  document.getElementById("visible-count").textContent =
+    limit < visible.length
+      ? `Showing ${limit} of ${visible.length} matching (${state.audit.totalFiles} files)`
+      : `Showing ${visible.length} of ${state.audit.totalFiles} files`;
   container.innerHTML = "";
 
   if (!visible.length) {
@@ -272,59 +368,102 @@ function renderCabinet() {
   if (state.viewMode === "chaotic") {
     const board = document.createElement("div");
     board.className = "chaotic-board";
-    visible.forEach((rec, idx) => {
+    visible.slice(0, limit).forEach((rec, idx) => {
       board.appendChild(buildSpecimenCard(rec, idx, true));
     });
     container.appendChild(board);
-    return;
+  } else {
+    // Stable cabinet mode: group into museum shelves by file kind
+    const grouped = new Map();
+    for (const rec of visible) {
+      if (!grouped.has(rec.kind)) grouped.set(rec.kind, []);
+      grouped.get(rec.kind).push(rec);
+    }
+
+    const sortedKinds = Array.from(grouped.entries()).sort(
+      (a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0])
+    );
+
+    let budget = limit;
+    for (const [kind, items] of sortedKinds) {
+      if (budget <= 0) break;
+      const shown = items.slice(0, budget);
+      budget -= shown.length;
+      const shelf = document.createElement("section");
+      shelf.className = "shelf-group";
+      const totalBytes = items.reduce((s, f) => s + f.size, 0);
+      const countText = shown.length < items.length ? `${shown.length} of ${items.length} files` : `${items.length} file${items.length === 1 ? "" : "s"}`;
+      shelf.innerHTML = `
+        <div class="shelf-header">
+          <h3 class="shelf-title">${escapeHtml(kind)} shelf</h3>
+          <span class="shelf-count">${countText} &middot; ${formatBytes(totalBytes)}</span>
+        </div>
+      `;
+      const grid = document.createElement("div");
+      grid.className = "specimen-grid";
+      shown.forEach((rec, idx) => {
+        grid.appendChild(buildSpecimenCard(rec, idx, false));
+      });
+      shelf.appendChild(grid);
+      container.appendChild(shelf);
+    }
   }
 
-  // Stable cabinet mode: group into museum shelves by file kind
-  const grouped = new Map();
-  for (const rec of visible) {
-    if (!grouped.has(rec.kind)) grouped.set(rec.kind, []);
-    grouped.get(rec.kind).push(rec);
-  }
-
-  const sortedKinds = Array.from(grouped.entries()).sort(
-    (a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0])
-  );
-
-  for (const [kind, items] of sortedKinds) {
-    const shelf = document.createElement("section");
-    shelf.className = "shelf-group";
-    const totalBytes = items.reduce((s, f) => s + f.size, 0);
-    shelf.innerHTML = `
-      <div class="shelf-header">
-        <h3 class="shelf-title">${escapeHtml(kind)} shelf</h3>
-        <span class="shelf-count">${items.length} file${items.length === 1 ? "" : "s"} &middot; ${formatBytes(totalBytes)}</span>
-      </div>
-    `;
-    const grid = document.createElement("div");
-    grid.className = "specimen-grid";
-    items.forEach((rec, idx) => {
-      grid.appendChild(buildSpecimenCard(rec, idx, false));
-    });
-    shelf.appendChild(grid);
-    container.appendChild(shelf);
+  if (limit < visible.length) {
+    const row = document.createElement("div");
+    row.className = "show-more-row";
+    const more = Math.min(RENDER_BATCH, visible.length - limit);
+    row.innerHTML = `<button type="button" class="kk-btn" id="show-more-btn">Show ${more} more (${visible.length - limit} hidden)</button>`;
+    container.appendChild(row);
   }
 }
 
+function showMore() {
+  const firstNew = state.renderLimit;
+  state.renderLimit += RENDER_BATCH;
+  renderCabinet();
+  const cards = document.querySelectorAll("#cabinet-content .specimen-card");
+  (cards[firstNew] || document.getElementById("show-more-btn"))?.focus();
+}
+
+function markSelectedCard(prevId, nextId) {
+  const container = document.getElementById("cabinet-content");
+  if (prevId) {
+    const prev = container.querySelector(`[data-file-id="${CSS.escape(prevId)}"]`);
+    prev?.classList.remove("is-selected");
+    prev?.setAttribute("aria-pressed", "false");
+  }
+  const next = container.querySelector(`[data-file-id="${CSS.escape(nextId)}"]`);
+  next?.classList.add("is-selected");
+  next?.setAttribute("aria-pressed", "true");
+}
+
 async function selectSpecimen(rec) {
+  const prevId = state.selectedId;
   state.selectedId = rec.id;
   state.activeTab = "preview";
   updateTabs();
-  renderCabinet();
+  markSelectedCard(prevId, rec.id);
 
-  if (rec.fileRef && rec.previewText === null && (rec.kind === "document" || rec.name.toLowerCase().endsWith(".csv"))) {
+  const canReadText = TEXT_PREVIEW_EXTS.has(extensionOf(rec.name)) && rec.size > 0;
+  if (rec.fileRef && canReadText && !state.previewCache.has(rec.id)) {
     try {
-      const slice = rec.fileRef.slice(0, 6000);
-      rec.previewText = await slice.text();
+      state.previewCache.set(rec.id, await rec.fileRef.slice(0, 6000).text());
     } catch {
-      rec.previewText = "(Could not read local text preview)";
+      state.previewCache.set(rec.id, "(Could not read local text preview)");
     }
   }
   renderDrawer();
+}
+
+function pdfUrlFor(rec) {
+  if (!rec.fileRef) return null;
+  if (!state.pdfUrls.has(rec.id)) {
+    const url = URL.createObjectURL(new Blob([rec.fileRef], { type: "application/pdf" }));
+    state.objectUrls.push(url);
+    state.pdfUrls.set(rec.id, url);
+  }
+  return state.pdfUrls.get(rec.id);
 }
 
 function updateTabs() {
@@ -333,8 +472,90 @@ function updateTabs() {
   const tabPreview = document.getElementById("tab-preview");
   tabAudit.classList.toggle("is-active", isAudit);
   tabAudit.setAttribute("aria-selected", String(isAudit));
+  tabAudit.tabIndex = isAudit ? 0 : -1;
   tabPreview.classList.toggle("is-active", !isAudit);
   tabPreview.setAttribute("aria-selected", String(!isAudit));
+  tabPreview.tabIndex = isAudit ? -1 : 0;
+  document.getElementById("drawer-body").setAttribute("aria-labelledby", isAudit ? "tab-audit" : "tab-preview");
+}
+
+function mutedNote(text) {
+  return `<p style="margin:0;color:var(--ink-muted);font-size:12.5px;">${text}</p>`;
+}
+
+function pathListHtml(paths) {
+  const shown = paths.slice(0, DRAWER_PATHS_PER_GROUP).map((p) => escapeHtml(p));
+  if (paths.length > shown.length) shown.push(`…and ${paths.length - shown.length} more`);
+  return shown.join("<br/>");
+}
+
+function groupListHtml(groups, unit) {
+  const items = groups
+    .slice(0, DRAWER_LIST_CAP)
+    .map(
+      (g) => `
+          <li>
+            <strong>${escapeHtml(g.name)}</strong> (${g.count} ${unit})
+            <div class="audit-item-path">${pathListHtml(g.paths)}</div>
+          </li>`
+    )
+    .join("");
+  const more = groups.length > DRAWER_LIST_CAP ? `<li>…and ${groups.length - DRAWER_LIST_CAP} more groups</li>` : "";
+  return `<ul class="audit-list">${items}${more}</ul>`;
+}
+
+function renderPreview(body) {
+  const rec = state.recordById.get(state.selectedId) || null;
+  if (!rec) {
+    body.innerHTML = `<p style="margin:0;color:var(--ink-muted);font-size:13.5px;">Click any file card inside the cabinet to inspect its local preview, exact SharePoint path, age, and triggered audit flags.</p>`;
+    return;
+  }
+
+  const chips = chipsHtml(rec) || `<div class="flag-row"><span class="flag-chip clean">clean</span></div>`;
+  const previewText = state.previewCache.get(rec.id) ?? rec.previewText;
+
+  let mediaHtml = "";
+  const pdfUrl = rec.kind === "pdf" && rec.size > 0 ? pdfUrlFor(rec) : null;
+  if (rec.kind === "image" && rec.previewUrl) {
+    mediaHtml = `<img class="preview-image" src="${escapeHtml(rec.previewUrl)}" alt="${escapeHtml(rec.name)}" />`;
+  } else if (pdfUrl) {
+    mediaHtml = `
+      <iframe class="preview-pdf" src="${escapeHtml(pdfUrl)}" title="PDF preview: ${escapeHtml(rec.name)}"></iframe>
+      <a class="kk-btn preview-open" href="${escapeHtml(pdfUrl)}" target="_blank" rel="noopener">Open PDF in a new tab</a>`;
+  } else if (previewText !== null && previewText !== "") {
+    mediaHtml = `<div class="preview-box">${escapeHtml(previewText.slice(0, 1400))}</div>`;
+  } else if (rec.size === 0) {
+    mediaHtml = `<div class="preview-box">0-byte empty file. Safe candidate for deletion.</div>`;
+  } else {
+    mediaHtml = `<div class="preview-box">Binary ${escapeHtml(rec.kind)} specimen (${formatBytes(rec.size)}). Metadata inspected locally without server upload.</div>`;
+  }
+
+  let modified = "Unknown";
+  if (!rec.dateUnknown) {
+    modified = `${formatLocalDate(rec.lastModified)} (${rec.ageDays} days ago)${rec.futureDate ? " &middot; future date clamped" : ""}`;
+  }
+  const pathIssues = rec.pathIssues.length
+    ? `<div class="bucket-row"><span>Path issues</span><strong>${escapeHtml(rec.pathIssues.join("; "))}</strong></div>`
+    : "";
+  const systemNote = rec.isSystem ? `<div class="bucket-row"><span>System/lock file</span><strong>Ignored by audit</strong></div>` : "";
+  const hashRow = rec.hash
+    ? `<div class="bucket-row"><span>SHA-256</span><strong title="${escapeHtml(rec.hash)}">${escapeHtml(rec.hash.slice(0, 12))}…</strong></div>`
+    : "";
+
+  body.innerHTML = `
+    <div>
+      <div class="drawer-section-title">${escapeHtml(rec.kind)} specimen</div>
+      <h3 style="margin:0 0 6px;font-family:var(--font-serif);font-size:1.05rem;word-break:break-word;">${escapeHtml(rec.name)}</h3>
+      ${chips}
+    </div>
+    <div class="audit-item-path">Path: ${escapeHtml(rec.path)}</div>
+    <div class="bucket-row"><span>Size</span><strong>${formatBytes(rec.size)} (${escapeHtml(rec.sizeBucket)})</strong></div>
+    <div class="bucket-row"><span>Last modified</span><strong>${modified}</strong></div>
+    ${hashRow}
+    ${pathIssues}
+    ${systemNote}
+    ${mediaHtml}
+  `;
 }
 
 function renderDrawer() {
@@ -343,71 +564,40 @@ function renderDrawer() {
   if (!a) return;
 
   if (state.activeTab === "preview") {
-    const rec = a.records.find((r) => r.id === state.selectedId) || null;
-    if (!rec) {
-      body.innerHTML = `<p style="margin:0;color:var(--ink-muted);font-size:13.5px;">Click any file card inside the cabinet to inspect its local preview, exact SharePoint path, age, and triggered audit flags.</p>`;
-      return;
-    }
-
-    const flagsHtml = rec.flags.length
-      ? `<div class="flag-row">${rec.flags.map((fl) => `<span class="flag-chip ${fl}">${fl}</span>`).join("")}</div>`
-      : `<div class="flag-row"><span class="status-pill live">Clean</span></div>`;
-
-    let mediaHtml = "";
-    if (rec.kind === "image" && rec.previewUrl) {
-      mediaHtml = `<img class="preview-image" src="${escapeHtml(rec.previewUrl)}" alt="${escapeHtml(rec.name)}" />`;
-    } else if (rec.previewText !== null && rec.previewText !== "") {
-      mediaHtml = `<div class="preview-box">${escapeHtml(rec.previewText.slice(0, 1400))}</div>`;
-    } else if (rec.size === 0) {
-      mediaHtml = `<div class="preview-box">0-byte empty file. Safe candidate for deletion.</div>`;
-    } else {
-      mediaHtml = `<div class="preview-box">Binary ${escapeHtml(rec.kind)} specimen (${formatBytes(rec.size)}). Metadata inspected locally without server upload.</div>`;
-    }
-
-    body.innerHTML = `
-      <div>
-        <div class="drawer-section-title">${escapeHtml(rec.kind)} specimen</div>
-        <h3 style="margin:0 0 6px;font-family:var(--font-serif);font-size:1.05rem;word-break:break-word;">${escapeHtml(rec.name)}</h3>
-        ${flagsHtml}
-      </div>
-      <div class="audit-item-path">Path: ${escapeHtml(rec.path)}</div>
-      <div class="bucket-row"><span>Size</span><strong>${formatBytes(rec.size)} (${escapeHtml(rec.sizeBucket)})</strong></div>
-      <div class="bucket-row"><span>Last modified</span><strong>${new Date(rec.lastModified).toISOString().slice(0, 10)} (${rec.ageDays} days ago)</strong></div>
-      ${mediaHtml}
-    `;
+    renderPreview(body);
     return;
   }
 
   // Audit brief tab
-  const dupHtml = a.duplicateGroups.length
-    ? `<ul class="audit-list">
-        ${a.duplicateGroups
-          .slice(0, 5)
-          .map(
-            (g) => `
-          <li>
-            <strong>${escapeHtml(g.name)}</strong> (${g.count} copies)
-            <div class="audit-item-path">${g.paths.map((p) => escapeHtml(p)).join("<br/>")}</div>
-          </li>`
-          )
-          .join("")}
-      </ul>`
-    : `<p style="margin:0;color:var(--ink-muted);font-size:12.5px;">No duplicate filenames found.</p>`;
+  let identicalHtml;
+  if (a.duplicateGroups.length) {
+    identicalHtml = groupListHtml(a.duplicateGroups, "copies");
+  } else if (state.hashing) {
+    identicalHtml = mutedNote("Checking same-size files by SHA-256…");
+  } else {
+    identicalHtml = mutedNote("No byte-identical files found among size matches.");
+  }
+  const sameNameHtml = a.sameNameGroups.length
+    ? groupListHtml(a.sameNameGroups, "files")
+    : mutedNote("No repeated filenames found.");
 
-  const staleHtml = a.staleFiles.length
-    ? `<ul class="audit-list">
-        ${a.staleFiles
-          .slice(0, 5)
-          .map(
-            (f) => `
+  const staleItems = a.staleFiles
+    .slice(0, DRAWER_LIST_CAP)
+    .map(
+      (f) => `
           <li>
             <strong>${escapeHtml(f.name)}</strong> (${f.ageDays}d old)
             <div class="audit-item-path">${escapeHtml(f.path)}</div>
           </li>`
-          )
-          .join("")}
-      </ul>`
-    : `<p style="margin:0;color:var(--ink-muted);font-size:12.5px;">No files older than ${a.staleDays} days.</p>`;
+    )
+    .join("");
+  const staleMore = a.staleFiles.length > DRAWER_LIST_CAP ? `<li>…and ${a.staleFiles.length - DRAWER_LIST_CAP} more</li>` : "";
+  const staleHtml = a.staleFiles.length
+    ? `<ul class="audit-list">${staleItems}${staleMore}</ul>`
+    : mutedNote(`No files older than ${a.staleDays} days.`);
+  const dateNotes = [];
+  if (a.unknownDateFiles.length) dateNotes.push(`${a.unknownDateFiles.length} with unknown date (not counted)`);
+  if (a.futureDateFiles.length) dateNotes.push(`${a.futureDateFiles.length} with future date (clamped)`);
 
   const bucketsHtml = Object.entries(a.sizeBuckets)
     .map(
@@ -416,14 +606,28 @@ function renderDrawer() {
     )
     .join("");
 
+  const skippedNote = a.hashSkippedFiles.length
+    ? mutedNote(`${a.hashSkippedFiles.length} same-size files over ${formatBytes(DEFAULT_HASH_MAX_BYTES)} were not hashed.`)
+    : "";
+
   body.innerHTML = `
     <div>
-      <div class="drawer-section-title">Duplicate filename groups (${a.duplicateGroupCount})</div>
-      ${dupHtml}
+      <div class="drawer-section-title">Identical content (${a.duplicateGroupCount})</div>
+      ${identicalHtml}
+      ${skippedNote}
+    </div>
+    <div>
+      <div class="drawer-section-title">Same name &mdash; content may differ (${a.sameNameGroupCount})</div>
+      ${sameNameHtml}
     </div>
     <div>
       <div class="drawer-section-title">Oldest stale files (${a.staleFiles.length})</div>
       ${staleHtml}
+      ${mutedNote(`Based on file modified dates, which can be download times in an export.${dateNotes.length ? ` ${escapeHtml(dateNotes.join("; "))}.` : ""}`)}
+    </div>
+    <div>
+      <div class="drawer-section-title">System/lock files (ignored)</div>
+      ${mutedNote(`${a.systemFiles.length} file${a.systemFiles.length === 1 ? "" : "s"} excluded from score, duplicates and stale.`)}
     </div>
     <div>
       <div class="drawer-section-title">Size distribution</div>
@@ -436,34 +640,92 @@ function renderDrawer() {
   `;
 }
 
-function loadRecords(records, folderName) {
-  state.folderName = folderName || "SharePoint Export";
-  state.rawRecords = records;
-  state.selectedId = null;
-  state.audit = auditFiles(records);
+function runAudit() {
+  state.audit = auditFiles(state.rawRecords);
+  state.recordById = new Map(state.audit.records.map((rec) => [rec.id, rec]));
+  if (state.selectedId && !state.recordById.has(state.selectedId)) state.selectedId = null;
   state.lastBriefMarkdown = generateMarkdownBrief(state.audit, {
     folderName: state.folderName
   });
 
+  // Re-audits (e.g. after hashing) rebuild the cabinet; keep keyboard focus on the same card.
+  const focusedId = document.activeElement?.closest?.(".specimen-card")?.dataset.fileId;
   renderKpis();
   renderCabinet();
   renderDrawer();
+  if (focusedId) {
+    document.querySelector(`#cabinet-content [data-file-id="${CSS.escape(focusedId)}"]`)?.focus();
+  }
 }
 
-function loadLocalFileList(fileList) {
+function loadRecords(records, folderName) {
+  state.loadToken++;
+  state.hashing = null;
+  state.folderName = folderName || "SharePoint Export";
+  state.rawRecords = records;
+  state.selectedId = null;
+  state.renderLimit = RENDER_BATCH;
+  runAudit();
+}
+
+function toHex(buffer) {
+  return Array.from(new Uint8Array(buffer), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Hash only files that share a byte size with another file; everything stays local.
+async function hashSameSizeFiles(token) {
+  const records = state.rawRecords;
+  const { toHash, skipped } = findHashCandidates(records, DEFAULT_HASH_MAX_BYTES);
+  skipped.forEach((idx) => {
+    records[idx].hashSkipped = true;
+  });
+  const skippedNote = skipped.length ? ` ${skipped.length} files over ${formatBytes(DEFAULT_HASH_MAX_BYTES)} not hashed.` : "";
+
+  if (!toHash.length) {
+    if (skipped.length) runAudit();
+    setStatus(`${state.baseStatus}${skippedNote}`);
+    return;
+  }
+  if (!globalThis.crypto?.subtle) {
+    setStatus(`${state.baseStatus} Content hashing is unavailable here (needs a secure context such as http://127.0.0.1).`);
+    return;
+  }
+
+  state.hashing = { done: 0, total: toHash.length };
+  renderDrawer();
+  for (const idx of toHash) {
+    if (token !== state.loadToken) return;
+    const rec = records[idx];
+    try {
+      const digest = await crypto.subtle.digest("SHA-256", await rec.fileRef.arrayBuffer());
+      rec.hash = toHex(digest);
+    } catch {
+      // Unreadable file: leave it unhashed so it never counts as identical.
+    }
+    state.hashing.done++;
+    if (state.hashing.done % 5 === 0 || state.hashing.done === state.hashing.total) {
+      setStatus(`${state.baseStatus} Hashing ${state.hashing.done}/${state.hashing.total} same-size files locally…`);
+    }
+  }
+  if (token !== state.loadToken) return;
+  state.hashing = null;
+  runAudit();
+  setStatus(`${state.baseStatus} Compared ${toHash.length} same-size files by SHA-256.${skippedNote}`);
+}
+
+function loadLocalFileList(fileList, rootOverride) {
   const files = Array.from(fileList || []);
   if (!files.length) return;
 
   revokeObjectUrls();
 
   const firstPath = files[0].webkitRelativePath || files[0].name;
-  const rootName = firstPath.includes("/") ? firstPath.split("/")[0] : "Local-Folder";
+  const rootName = rootOverride || (firstPath.includes("/") ? firstPath.split("/")[0] : "Local-Folder");
 
   const records = files.map((file, idx) => {
     const path = file.webkitRelativePath || file.name;
-    const isImg = /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(file.name);
     let previewUrl = null;
-    if (isImg) {
+    if (IMAGE_PREVIEW_RE.test(file.name)) {
       previewUrl = URL.createObjectURL(file);
       state.objectUrls.push(previewUrl);
     }
@@ -472,16 +734,18 @@ function loadLocalFileList(fileList) {
       name: file.name,
       path,
       size: file.size,
-      lastModified: file.lastModified || Date.now(),
+      // 0 / missing means "unknown"; the engine never treats it as stale.
+      lastModified: file.lastModified,
       previewText: null,
       previewUrl,
       fileRef: file
     };
   });
 
-  document.getElementById("cabinet-status").textContent =
-    `Scanned ${records.length} local files from "${rootName}" with 0 network requests.`;
+  state.baseStatus = `Scanned ${records.length} local files from "${rootName}" with 0 network requests.`;
+  setStatus(state.baseStatus);
   loadRecords(records, rootName);
+  hashSameSizeFiles(state.loadToken);
 }
 
 async function readDroppedEntries(items) {
@@ -518,16 +782,25 @@ async function readDroppedEntries(items) {
     }
   }
 
+  // DataTransferItems are only valid synchronously inside the drop event, so
+  // grab every entry before the first await.
+  const entries = [];
+  const looseFiles = [];
   for (const item of Array.from(items || [])) {
-    if (item.webkitGetAsEntry) {
-      const entry = item.webkitGetAsEntry();
-      if (entry) await walkEntry(entry);
-    } else if (item.kind === "file") {
+    if (item.kind !== "file") continue;
+    const entry = item.webkitGetAsEntry ? item.webkitGetAsEntry() : null;
+    if (entry) {
+      entries.push(entry);
+    } else {
       const f = item.getAsFile();
-      if (f) collected.push(f);
+      if (f) looseFiles.push(f);
     }
   }
-  return collected;
+
+  for (const entry of entries) {
+    await walkEntry(entry);
+  }
+  return { files: collected.concat(looseFiles), topLevelCount: entries.length + looseFiles.length };
 }
 
 function downloadMarkdownBrief() {
@@ -544,20 +817,29 @@ function downloadMarkdownBrief() {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  document.getElementById("cabinet-status").textContent = `Downloaded ${slug}-triage-brief.md locally.`;
+  setStatus(`Downloaded ${slug}-triage-brief.md locally.`);
+}
+
+function activateTab(tab, focus) {
+  state.activeTab = tab;
+  updateTabs();
+  renderDrawer();
+  if (focus) document.getElementById(`tab-${tab}`).focus();
 }
 
 function bindEvents() {
-  document.getElementById("folder-input").addEventListener("change", (ev) => {
+  const folderInput = document.getElementById("folder-input");
+  document.getElementById("folder-btn").addEventListener("click", () => folderInput.click());
+  folderInput.addEventListener("change", (ev) => {
     loadLocalFileList(ev.target.files);
     ev.target.value = "";
   });
 
   document.getElementById("sample-btn").addEventListener("click", () => {
     revokeObjectUrls();
-    document.getElementById("cabinet-status").textContent =
-      "Loaded 18-file sample SharePoint export. Drop your own folder anywhere inside the cabinet to audit real files.";
-    loadRecords(buildSampleExport(), "Sample-SharePoint-Export");
+    const sample = buildSampleExport();
+    setStatus(`Loaded ${sample.length}-file sample SharePoint export. Drop your own folder anywhere inside the cabinet to audit real files.`);
+    loadRecords(sample, "Sample-SharePoint-Export");
   });
 
   document.getElementById("export-brief-btn").addEventListener("click", downloadMarkdownBrief);
@@ -565,9 +847,8 @@ function bindEvents() {
   document.querySelectorAll("button[data-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.viewMode = btn.dataset.mode;
-      document.querySelectorAll("button[data-mode]").forEach((b) => {
-        b.classList.toggle("is-active", b === btn);
-      });
+      state.renderLimit = RENDER_BATCH;
+      setPressed("button[data-mode]", (b) => b === btn);
       renderCabinet();
     });
   });
@@ -578,10 +859,8 @@ function bindEvents() {
     auditBtn.classList.toggle("audit-on", state.auditSpotlight);
     auditBtn.setAttribute("aria-pressed", String(state.auditSpotlight));
     auditBtn.textContent = state.auditSpotlight ? "Audit spotlight: On" : "Audit spotlight: Off";
-    state.activeTab = "audit";
-    updateTabs();
-    renderCabinet();
-    renderDrawer();
+    document.getElementById("cabinet-stage").classList.toggle("audit-spotlight", state.auditSpotlight);
+    activateTab("audit", false);
   });
 
   document.getElementById("flag-filters").addEventListener("click", (ev) => {
@@ -596,21 +875,38 @@ function bindEvents() {
     });
   });
 
+  let searchTimer = 0;
   document.getElementById("search-input").addEventListener("input", (ev) => {
-    state.query = ev.target.value;
-    renderCabinet();
+    const value = ev.target.value;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      state.query = value;
+      state.renderLimit = RENDER_BATCH;
+      renderCabinet();
+    }, SEARCH_DEBOUNCE_MS);
   });
 
-  document.getElementById("tab-audit").addEventListener("click", () => {
-    state.activeTab = "audit";
-    updateTabs();
-    renderDrawer();
+  document.getElementById("cabinet-content").addEventListener("click", (ev) => {
+    if (ev.target.closest("#show-more-btn")) {
+      showMore();
+      return;
+    }
+    const card = ev.target.closest(".specimen-card");
+    const rec = card && state.recordById.get(card.dataset.fileId);
+    if (rec) selectSpecimen(rec);
   });
 
-  document.getElementById("tab-preview").addEventListener("click", () => {
-    state.activeTab = "preview";
-    updateTabs();
-    renderDrawer();
+  document.getElementById("tab-audit").addEventListener("click", () => activateTab("audit", false));
+  document.getElementById("tab-preview").addEventListener("click", () => activateTab("preview", false));
+  document.querySelector(".drawer-tabs").addEventListener("keydown", (ev) => {
+    const keys = { ArrowLeft: true, ArrowRight: true, Home: true, End: true };
+    if (!keys[ev.key]) return;
+    ev.preventDefault();
+    let next;
+    if (ev.key === "Home") next = "audit";
+    else if (ev.key === "End") next = "preview";
+    else next = state.activeTab === "audit" ? "preview" : "audit";
+    activateTab(next, true);
   });
 
   const stage = document.getElementById("cabinet-stage");
@@ -624,9 +920,9 @@ function bindEvents() {
   stage.addEventListener("drop", async (ev) => {
     ev.preventDefault();
     stage.classList.remove("is-drop-active");
-    const files = await readDroppedEntries(ev.dataTransfer?.items);
+    const { files, topLevelCount } = await readDroppedEntries(ev.dataTransfer?.items);
     if (files.length) {
-      loadLocalFileList(files);
+      loadLocalFileList(files, topLevelCount > 1 ? "Dropped-Items" : undefined);
     }
   });
 }
@@ -634,7 +930,6 @@ function bindEvents() {
 function init() {
   bindEvents();
   loadRecords(buildSampleExport(), "Sample-SharePoint-Export");
-
 }
 
 init();

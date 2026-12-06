@@ -19,7 +19,7 @@
         <p class="eyebrow">Local-first document triage &middot; Zero-upload audit</p>
         <h1>SharePoint Kunstkammer Auditor</h1>
         <p class="thesis">
-          Drop any exported SharePoint or Shared Drive folder into this cabinet to explore every file visually in Stable or Chaotic mode, spotlight duplicate filenames and stale documents older than 365 days, and download a Markdown Triage Brief without uploading a single byte.
+          Drop any exported SharePoint or Shared Drive folder into this cabinet to explore every file visually in Stable or Chaotic mode, spotlight identical copies, same-name files and documents not modified in 365 days, and download a Markdown Triage Brief without uploading a single byte.
         </p>
         <div class="meta-strip">
           <span class="privacy-badge">0 bytes uploaded &middot; 100% browser-local</span>
@@ -29,11 +29,13 @@
 
       <section class="kk-toolbar" aria-label="Cabinet actions">
         <div class="kk-group">
-          <label class="kk-btn primary" for="folder-input">Open SharePoint folder</label>
+          <button type="button" id="folder-btn" class="kk-btn primary">Open SharePoint folder</button>
           <input
             type="file"
             id="folder-input"
             class="hidden-input"
+            tabindex="-1"
+            aria-hidden="true"
             webkitdirectory
             directory
             multiple
@@ -42,49 +44,53 @@
           <button type="button" id="export-brief-btn" class="kk-btn">Export Triage Brief (.md)</button>
         </div>
 
-        <div class="kk-group">
-          <button type="button" id="mode-stable-btn" class="kk-btn is-active" data-mode="stable">Stable cabinet</button>
-          <button type="button" id="mode-chaotic-btn" class="kk-btn" data-mode="chaotic">Chaotic board</button>
+        <div class="kk-group" role="group" aria-label="View mode">
+          <button type="button" id="mode-stable-btn" class="kk-btn is-active" data-mode="stable" aria-pressed="true">Stable cabinet</button>
+          <button type="button" id="mode-chaotic-btn" class="kk-btn" data-mode="chaotic" aria-pressed="false">Chaotic board</button>
           <button type="button" id="audit-toggle-btn" class="kk-btn" aria-pressed="false">Audit spotlight: Off</button>
         </div>
       </section>
 
       <section class="audit-kpi-grid" aria-label="Audit summary">
-        <button type="button" class="audit-kpi is-active" data-filter="all">
+        <button type="button" class="audit-kpi is-active" data-filter="all" aria-pressed="true">
           <div class="audit-kpi-label">Cleanliness</div>
           <div class="audit-kpi-value" id="kpi-health">-</div>
           <div class="audit-kpi-sub" id="kpi-total-sub">0 files scanned</div>
         </button>
-        <button type="button" class="audit-kpi" data-filter="duplicate">
-          <div class="audit-kpi-label">Duplicates</div>
+        <button type="button" class="audit-kpi" data-filter="duplicate" aria-pressed="false">
+          <div class="audit-kpi-label">Identical copies</div>
           <div class="audit-kpi-value" id="kpi-duplicates">-</div>
           <div class="audit-kpi-sub" id="kpi-dup-sub">0 groups</div>
         </button>
-        <button type="button" class="audit-kpi" data-filter="stale">
+        <button type="button" class="audit-kpi" data-filter="stale" aria-pressed="false">
           <div class="audit-kpi-label">Stale (365+d)</div>
           <div class="audit-kpi-value" id="kpi-stale">-</div>
-          <div class="audit-kpi-sub">Untouched over 1 year</div>
+          <div class="audit-kpi-sub">By file date; may be download time</div>
         </button>
-        <button type="button" class="audit-kpi" data-filter="empty">
+        <button type="button" class="audit-kpi" data-filter="empty" aria-pressed="false">
           <div class="audit-kpi-label">Empty (0 B)</div>
           <div class="audit-kpi-value" id="kpi-empty">-</div>
           <div class="audit-kpi-sub">Broken placeholders</div>
         </button>
-        <button type="button" class="audit-kpi" data-filter="oversized">
+        <button type="button" class="audit-kpi" data-filter="oversized" aria-pressed="false">
           <div class="audit-kpi-label">Oversized</div>
           <div class="audit-kpi-value" id="kpi-oversized">-</div>
           <div class="audit-kpi-sub">&gt;= 10 MB assets</div>
         </button>
       </section>
 
+      <div id="mtime-banner" class="state-banner kk-banner" role="status" hidden></div>
+
       <section class="filter-strip" aria-label="Filter cabinet specimens">
         <div class="filters" id="flag-filters" role="group" aria-label="Filter by audit flag">
-          <button type="button" class="filter-btn is-active" data-filter="all">All files</button>
-          <button type="button" class="filter-btn" data-filter="flagged">Flagged only</button>
-          <button type="button" class="filter-btn" data-filter="duplicate">Duplicates</button>
-          <button type="button" class="filter-btn" data-filter="stale">Stale 365+d</button>
-          <button type="button" class="filter-btn" data-filter="empty">Empty</button>
-          <button type="button" class="filter-btn" data-filter="oversized">Oversized</button>
+          <button type="button" class="filter-btn is-active" data-filter="all" aria-pressed="true">All files</button>
+          <button type="button" class="filter-btn" data-filter="flagged" aria-pressed="false">Flagged only</button>
+          <button type="button" class="filter-btn" data-filter="duplicate" aria-pressed="false">Identical content</button>
+          <button type="button" class="filter-btn" data-filter="same-name" aria-pressed="false">Same name</button>
+          <button type="button" class="filter-btn" data-filter="stale" aria-pressed="false">Stale 365+d</button>
+          <button type="button" class="filter-btn" data-filter="empty" aria-pressed="false">Empty</button>
+          <button type="button" class="filter-btn" data-filter="oversized" aria-pressed="false">Oversized</button>
+          <button type="button" class="filter-btn" data-filter="path-issue" aria-pressed="false">Path issues</button>
         </div>
         <input
           type="search"
@@ -98,18 +104,18 @@
       <section class="cabinet-layout" aria-label="Cabinet and audit drawer">
         <div class="cabinet-stage" id="cabinet-stage">
           <div class="cabinet-banner">
-            <span id="cabinet-status">Drop a local folder anywhere in this cabinet or inspect the sample export below.</span>
+            <span id="cabinet-status" aria-live="polite">Drop a local folder anywhere in this cabinet or inspect the sample export below.</span>
             <span id="visible-count">Showing 0 files</span>
           </div>
           <div id="cabinet-content"></div>
         </div>
 
         <aside class="side-drawer" aria-label="Audit and specimen inspector">
-          <div class="drawer-tabs" role="tablist">
-            <button type="button" class="drawer-tab is-active" id="tab-audit" role="tab" aria-selected="true">Audit brief</button>
-            <button type="button" class="drawer-tab" id="tab-preview" role="tab" aria-selected="false">Specimen preview</button>
+          <div class="drawer-tabs" role="tablist" aria-label="Inspector views">
+            <button type="button" class="drawer-tab is-active" id="tab-audit" role="tab" aria-selected="true" aria-controls="drawer-body" tabindex="0">Audit brief</button>
+            <button type="button" class="drawer-tab" id="tab-preview" role="tab" aria-selected="false" aria-controls="drawer-body" tabindex="-1">Specimen preview</button>
           </div>
-          <div class="drawer-panel-body" id="drawer-body"></div>
+          <div class="drawer-panel-body" id="drawer-body" role="tabpanel" aria-labelledby="tab-audit" tabindex="0"></div>
         </aside>
       </section>
 
