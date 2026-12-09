@@ -288,6 +288,23 @@ function renderKpis() {
   const ignored = a.systemFiles.length ? ` &middot; <strong>${a.systemFiles.length}</strong> system/lock ignored` : "";
   document.getElementById("dataset-meta").innerHTML =
     `Folder: <strong>${escapeHtml(state.folderName)}</strong> &middot; <strong>${a.totalFiles}</strong> files &middot; <strong>${a.flaggedCount}</strong> flagged${ignored}`;
+  const headingEl = document.getElementById("folder-heading");
+  if (headingEl) headingEl.textContent = state.folderName;
+
+  const total = Math.max(1, a.totalFiles);
+  const cleanCount = Math.max(0, a.totalFiles - a.flaggedCount);
+  const staleCount = a.staleFiles.length;
+  const dupCount = a.duplicateFileCount;
+  const otherCount = a.emptyFiles.length + a.oversizedFiles.length;
+  const sumParts = Math.max(1, cleanCount + staleCount + dupCount + otherCount);
+  const setSeg = (id, count) => {
+    const el = document.getElementById(id);
+    if (el) el.style.width = `${((count / sumParts) * 100).toFixed(1)}%`;
+  };
+  setSeg("seg-clean", cleanCount);
+  setSeg("seg-stale", staleCount);
+  setSeg("seg-dup", dupCount);
+  setSeg("seg-other", otherCount);
 
   const banner = document.getElementById("mtime-banner");
   if (a.mtimeCluster.suspicious) {
